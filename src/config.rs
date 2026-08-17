@@ -136,7 +136,7 @@ pub struct Options {
     /// AI-assisted `rvpm add` の backend (#93)。
     ///
     /// - `"off"` (default): 静的 scan + auto_lazy 路を従来通り使う。
-    /// - `"claude"` / `"gemini"` / `"codex"`: 該当 CLI を subprocess 起動して
+    /// - `"claude"` / `"gemini"` / `"codex"` / `"pi"`: 該当 CLI を subprocess 起動して
     ///   `[[plugins]]` 全体 + 必要な hook を設計させる。**`auto_lazy` は無視**
     ///   される (AI が end-to-end で構成する)。
     ///
@@ -243,6 +243,8 @@ pub enum AiBackend {
     Codex,
     /// Spawn the `opencode` CLI as a subprocess.
     Opencode,
+    /// Spawn the `pi` CLI as a subprocess.
+    Pi,
 }
 
 impl Default for Options {

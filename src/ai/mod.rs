@@ -1,7 +1,7 @@
 // AI-assisted `rvpm add` (#93).
 //
 // このモジュールは静的 scan (#90, plugin_scan.rs) の代わりに外部 AI CLI
-// (claude / agy / codex / opencode) を呼んで `[[plugins]]` 全体 + 必要な hook
+// (claude / agy / codex / opencode / pi) を呼んで `[[plugins]]` 全体 + 必要な hook
 // ファイルを提案させる。設計トレードオフ:
 //
 //   - **CLI subprocess 経由**: API key 管理を user の `claude login` / `agy` の
@@ -43,6 +43,9 @@ pub enum Backend {
     Agy,
     Codex,
     Opencode,
+    /// `pi` coding agent CLI. One-shot is `pi -p` with the prompt on stdin
+    /// (`pi -p -` is invalid — pi treats `-` as an unknown option).
+    Pi,
 }
 
 /// `crate::config::AiBackend` (Off を含む TOML 設定型) → 実行時 `Backend` 変換。
@@ -59,6 +62,7 @@ impl TryFrom<crate::config::AiBackend> for Backend {
             crate::config::AiBackend::Agy => Ok(Backend::Agy),
             crate::config::AiBackend::Codex => Ok(Backend::Codex),
             crate::config::AiBackend::Opencode => Ok(Backend::Opencode),
+            crate::config::AiBackend::Pi => Ok(Backend::Pi),
             crate::config::AiBackend::Off => Err(()),
         }
     }
@@ -73,6 +77,7 @@ impl Backend {
             Backend::Agy => "agy",
             Backend::Codex => "codex",
             Backend::Opencode => "opencode",
+            Backend::Pi => "pi",
         }
     }
 
@@ -91,6 +96,7 @@ impl Backend {
             Backend::Agy => "Antigravity",
             Backend::Codex => "Codex",
             Backend::Opencode => "OpenCode",
+            Backend::Pi => "Pi",
         }
     }
 }
@@ -238,6 +244,7 @@ pub fn ensure_cli_installed(backend: Backend) -> Result<()> {
         Backend::Agy => "https://antigravity.google/cli",
         Backend::Codex => "https://github.com/openai/codex",
         Backend::Opencode => "https://opencode.ai",
+        Backend::Pi => "https://pi.dev",
     };
     Err(anyhow!(
         "AI backend `{cli}` is not on PATH. Install it first ({hint}) or pass a different `--ai` flag."
@@ -247,7 +254,7 @@ pub fn ensure_cli_installed(backend: Backend) -> Result<()> {
 /// prompt を CLI にどう渡すか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PromptDelivery {
-    /// stdin に書いて close する (claude / gemini / codex / opencode)。
+    /// stdin に書いて close する (claude / gemini / codex / opencode / pi)。
     Stdin,
     /// temp file に書き、`@<path>` 参照を引数で渡す (agy)。
     FileRef,
@@ -265,7 +272,7 @@ enum PromptDelivery {
 fn prompt_delivery(backend: Backend) -> PromptDelivery {
     match backend {
         Backend::Agy => PromptDelivery::FileRef,
-        Backend::Claude | Backend::Gemini | Backend::Codex | Backend::Opencode => {
+        Backend::Claude | Backend::Gemini | Backend::Codex | Backend::Opencode | Backend::Pi => {
             PromptDelivery::Stdin
         }
     }
@@ -290,6 +297,19 @@ fn oneshot_args(backend: Backend, prompt_path: Option<&Path>) -> Result<Vec<Stri
         Backend::Codex => vec!["exec".into(), "-".into()],
         // opencode: `opencode run` で stdin から読み取り
         Backend::Opencode => vec!["run".into()],
+        // pi: `pi -p` reads stdin as the prompt. `pi -p -` errors
+        // (`Unknown option: -`). Extra flags isolate oneshot from
+        // project skills/tools so the model prints XML instead of
+        // editing files.
+        Backend::Pi => vec![
+            "-p".into(),
+            "--no-session".into(),
+            "--no-tools".into(),
+            "--no-skills".into(),
+            "--no-extensions".into(),
+            "--no-prompt-templates".into(),
+            "--no-context-files".into(),
+        ],
         // agy: `agy -p "@<path>"` — `@` が agy の file-context 参照構文
         Backend::Agy => {
             let path = prompt_path.ok_or_else(|| {
@@ -590,7 +610,7 @@ pub fn should_emit_merged_with(backend: Backend, get_env: impl Fn(&str) -> Optio
         Backend::Gemini => false,
         // agy は gemini-cli とは別コードベース (Go 実装) で `_recoverFromLoop`
         // を持たないため、Gemini の merged-OFF 特例は引き継がない。
-        Backend::Agy | Backend::Claude | Backend::Codex | Backend::Opencode => true,
+        Backend::Agy | Backend::Claude | Backend::Codex | Backend::Opencode | Backend::Pi => true,
     }
 }
 
@@ -615,7 +635,10 @@ fn first_message_strategy(backend: Backend) -> FirstMessageStrategy {
         // claude: `claude "<msg>"`
         // codex:  `codex  "<msg>"` (claude と同様 positional 仕様)
         // opencode: `opencode "<msg>"`
-        Backend::Claude | Backend::Codex | Backend::Opencode => FirstMessageStrategy::Positional,
+        // pi: `pi "<msg>"`
+        Backend::Claude | Backend::Codex | Backend::Opencode | Backend::Pi => {
+            FirstMessageStrategy::Positional
+        }
         // gemini: `gemini -i "<msg>"` (`-p` だと one-shot non-interactive)
         // agy:    `agy -i "<msg>"` — `--prompt-interactive` の short alias で同形
         Backend::Gemini | Backend::Agy => FirstMessageStrategy::InteractiveFlag,
@@ -863,6 +886,7 @@ mod tests {
         assert_eq!(Backend::try_from(Cfg::Agy), Ok(Backend::Agy));
         assert_eq!(Backend::try_from(Cfg::Codex), Ok(Backend::Codex));
         assert_eq!(Backend::try_from(Cfg::Opencode), Ok(Backend::Opencode));
+        assert_eq!(Backend::try_from(Cfg::Pi), Ok(Backend::Pi));
         assert_eq!(Backend::try_from(Cfg::Off), Err(()));
     }
 
@@ -874,6 +898,7 @@ mod tests {
         assert!(should_emit_merged_with(Backend::Claude, no_env));
         assert!(should_emit_merged_with(Backend::Codex, no_env));
         assert!(should_emit_merged_with(Backend::Opencode, no_env));
+        assert!(should_emit_merged_with(Backend::Pi, no_env));
         assert!(!should_emit_merged_with(Backend::Gemini, no_env));
         // agy は gemini-cli とは別実装 (Go) で `_recoverFromLoop` を持たないので、
         // Gemini の merged-OFF 特例は引き継がない。
@@ -896,6 +921,18 @@ mod tests {
             vec!["exec", "-"]
         );
         assert_eq!(oneshot_args(Backend::Opencode, None).unwrap(), vec!["run"]);
+        assert_eq!(
+            oneshot_args(Backend::Pi, None).unwrap(),
+            vec![
+                "-p",
+                "--no-session",
+                "--no-tools",
+                "--no-skills",
+                "--no-extensions",
+                "--no-prompt-templates",
+                "--no-context-files",
+            ]
+        );
         // agy は stdin を読まないので `@<path>` 参照で渡す。
         assert_eq!(
             oneshot_args(Backend::Agy, Some(Path::new("/tmp/p.md"))).unwrap(),
@@ -925,6 +962,7 @@ mod tests {
             Backend::Gemini,
             Backend::Codex,
             Backend::Opencode,
+            Backend::Pi,
         ] {
             assert_eq!(prompt_delivery(b), PromptDelivery::Stdin);
         }
@@ -967,6 +1005,25 @@ mod tests {
             extract_tag(&out, "explanation").map(|s| s.trim().to_string()),
             Some("ok".to_string()),
             "unexpected agy response: {out}"
+        );
+    }
+
+    /// pi backend の実 subprocess 経路 (stdin prompt → `pi -p` → stdout 回収)。
+    ///
+    /// `pi` の install と provider auth が要るので通常の `cargo test` からは外す。
+    /// 手動実行: `cargo test -- --ignored --nocapture pi_oneshot`
+    #[tokio::test]
+    #[ignore = "requires an installed, authenticated `pi` on PATH"]
+    async fn pi_oneshot_round_trips_through_stdin() {
+        let prompt = "Reply with EXACTLY this line and nothing else, and do not \
+                      edit any files:\n<rvpm:explanation>ok</rvpm:explanation>";
+        let out = invoke_oneshot(Backend::Pi, prompt)
+            .await
+            .expect("pi one-shot invocation");
+        assert_eq!(
+            extract_tag(&out, "explanation").map(|s| s.trim().to_string()),
+            Some("ok".to_string()),
+            "unexpected pi response: {out}"
         );
     }
 

@@ -21,7 +21,7 @@ pub(crate) async fn run_tune(
     let backend = crate::ai::Backend::try_from(effective_ai).map_err(|_| {
         anyhow::anyhow!(
             "rvpm tune requires an AI backend. Set `options.ai` in config.toml \
-             or pass `--ai <claude|gemini|codex>`."
+             or pass `--ai <claude|agy|codex|opencode|pi>`."
         )
     })?;
 
