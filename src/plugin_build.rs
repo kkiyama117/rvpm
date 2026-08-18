@@ -413,6 +413,7 @@ pub(crate) fn build_plugin_scripts(
         depends: plugin.depends.clone(),
         colorschemes: collect_colorschemes(plugin_path),
         denops_plugins: collect_denops_plugins(plugin_path),
+        denops_wait: plugin.denops_wait,
         defined_commands: scan.commands,
         defined_plug_maps: scan.plug_maps,
         defined_user_events: scan.user_events,

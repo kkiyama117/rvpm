@@ -20,6 +20,7 @@ on_ft    = ["rust", "toml"]                 # filetype names
 on_event = ["BufReadPre", "User LazyDone", "/^User Foo/"]  # standard or User events. /regex/ matches "User <name>" synthesized strings
 on_path  = ["*.rs", "Cargo.toml"]           # BufRead/BufNewFile glob
 on_source = ["plenary.nvim"]                # load when another plugin's "rvpm_loaded_<name>" User autocmd fires
+denops_wait = true                          # optional, default true. false: don't wait on denops; load only if server already running
 # on_map: simple LHS string OR { lhs, mode, desc } table. Mix freely.
 # /regex/ for lhs expands against the plugin's <Plug>(...) mappings. mode/desc are inherited per expanded entry.
 on_map = [

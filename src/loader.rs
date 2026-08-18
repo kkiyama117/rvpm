@@ -62,6 +62,8 @@ pub struct PluginScripts {
     /// 事前コンパイル: `denops/<name>/main.{ts,js}` から検出した denops プラグイン。
     /// lazy load 時に `denops#plugin#load(name, main_script)` を発行する。
     pub denops_plugins: Vec<DenopsPlugin>,
+    /// `Plugin.denops_wait`。`load_lazy` の 9 番目引数。
+    pub denops_wait: bool,
     /// 事前コンパイル: `plugin/**/*.{vim,lua}` / `ftplugin/**/*` / `after/plugin/**/*` を
     /// スキャンして得た、プラグインが静的に定義するユーザコマンド名のリスト (#85)。
     /// `on_cmd = ["/regex/"]` の展開ソースとして使う。空 Vec なら「スキャンして 0 件」
@@ -107,6 +109,7 @@ impl PluginScripts {
             depends: None,
             colorschemes: Vec::new(),
             denops_plugins: Vec::new(),
+            denops_wait: true,
             defined_commands: Vec::new(),
             defined_plug_maps: Vec::new(),
             defined_user_events: Vec::new(),
@@ -303,9 +306,17 @@ pub fn expand_event_patterns(
     expand_pattern_list(events, &synth, "on_event", scope)
 }
 
+fn lua_bool(b: bool) -> &'static str {
+    if b {
+        "true"
+    } else {
+        "false"
+    }
+}
+
 /// denops プラグイン list を Lua table literal に変換。
 /// `{ { "name1", "/path/to/main.ts" }, { "name2", "..." } }` 形式で、
-/// load_lazy の 8 番目引数として渡される。空なら `{}`。
+/// load_lazy の 8 番目引数として渡される。空なら `{}`。9 番目は `denops_wait`。
 fn lua_denops_list(items: &[DenopsPlugin]) -> String {
     if items.is_empty() {
         return "{}".to_string();
@@ -570,7 +581,7 @@ pub fn generate_loader(
     // load_lazy helper — lazy プラグインの実行時ローダー
     // 事前 glob 済みファイルリストを受け取り、ftdetect を augroup で wrap
     // ======================================================
-    lua.push_str(r#"local function load_lazy(name, path, plugin_files, ftdetect_files, after_plugin_files, before, after, denops_plugins)
+    lua.push_str(r#"local function load_lazy(name, path, plugin_files, ftdetect_files, after_plugin_files, before, after, denops_plugins, denops_wait)
   if _G["rvpm_loaded_" .. name] then return end
   _G["rvpm_loaded_" .. name] = true
   vim.opt.rtp:append(path)
@@ -585,13 +596,18 @@ pub fn generate_loader(
   if after then dofile(after) end
   if denops_plugins and #denops_plugins > 0 and vim.fn.exists("*denops#plugin#load") == 1 then
     for _, dp in ipairs(denops_plugins) do
-      local ok = pcall(vim.fn["denops#plugin#load"], dp[1], dp[2])
-      if ok then
-        -- denops#plugin#load() は非同期。DenopsPluginPost を待たずに
-        -- on_cmd replay が走ると、`DenopsPluginPost` で command を登録する
-        -- 典型的な denops プラグインが "Not an editor command" で失敗する。
-        -- silent=1 で daemon 未起動時でもユーザー通知を抑制 (resilience)。
-        pcall(vim.fn["denops#plugin#wait"], dp[1], { silent = 1 })
+      if denops_wait then
+        local ok = pcall(vim.fn["denops#plugin#load"], dp[1], dp[2])
+        if ok then
+          -- denops#plugin#load() は非同期。DenopsPluginPost を待たずに
+          -- on_cmd replay が走ると、`DenopsPluginPost` で command を登録する
+          -- 典型的な denops プラグインが "Not an editor command" で失敗する。
+          -- silent=1 で daemon 未起動時でもユーザー通知を抑制 (resilience)。
+          pcall(vim.fn["denops#plugin#wait"], dp[1], { silent = 1 })
+        end
+      elseif vim.fn.exists("*denops#server#status") == 1 and vim.fn["denops#server#status"]() == "running" then
+        -- wait しない。サーバ未起動時に load すると LOADING のまま固まる。
+        pcall(vim.fn["denops#plugin#load"], dp[1], dp[2])
       end
     end
   end
@@ -820,15 +836,24 @@ end
                         lua_denops_list(&dep_script.denops_plugins)
                     ));
                     deps_load.push_str(&format!(
-                        "load_lazy(\"{dep}\", \"{dp}\", _rvpm_pf_{dsafe}, _rvpm_fd_{dsafe}, _rvpm_ap_{dsafe}, {db}, {da}, _rvpm_dn_{dsafe})\n  ",
+                        "load_lazy(\"{dep}\", \"{dp}\", _rvpm_pf_{dsafe}, _rvpm_fd_{dsafe}, _rvpm_ap_{dsafe}, {db}, {da}, _rvpm_dn_{dsafe}, {})\n  ",
+                        lua_bool(dep_script.denops_wait),
                     ));
                 }
             }
         }
 
         let load_call = format!(
-            "{deps_load}load_lazy(\"{}\", \"{}\", {}, {}, {}, {}, {}, {})",
-            s.name, path, pf_var, fd_var, ap_var, before, after, dn_var
+            "{deps_load}load_lazy(\"{}\", \"{}\", {}, {}, {}, {}, {}, {}, {})",
+            s.name,
+            path,
+            pf_var,
+            fd_var,
+            ap_var,
+            before,
+            after,
+            dn_var,
+            lua_bool(s.denops_wait)
         );
 
         // ---- on_cmd: lazy.nvim 方式 ----
@@ -1054,7 +1079,7 @@ end
             let dn_inline = lua_denops_list(&s.denops_plugins);
             for cs in &s.colorschemes {
                 cs_entries.push(format!(
-                    "[\"{cs}\"] = function() load_lazy(\"{name}\", \"{path}\", {pf}, {fd}, {ap}, {before}, {after}, {dn}) end",
+                    "[\"{cs}\"] = function() load_lazy(\"{name}\", \"{path}\", {pf}, {fd}, {ap}, {before}, {after}, {dn}, {wait}) end",
                     cs = cs,
                     name = s.name,
                     path = path,
@@ -1064,6 +1089,7 @@ end
                     before = before,
                     after = after,
                     dn = dn_inline,
+                    wait = lua_bool(s.denops_wait),
                 ));
             }
         }
@@ -2292,6 +2318,11 @@ mod tests {
             "load_lazy signature must include denops_plugins parameter: {}",
             signature_line
         );
+        assert!(
+            signature_line.contains("denops_wait"),
+            "load_lazy signature must include denops_wait parameter: {}",
+            signature_line
+        );
     }
 
     #[test]
@@ -2452,18 +2483,47 @@ mod tests {
     }
 
     #[test]
-    fn test_load_lazy_invocation_has_eight_positional_args() {
+    fn test_load_lazy_invocation_has_nine_positional_args() {
         let mut s = make_lazy_plugin("p");
         s.on_cmd = Some(vec!["P".to_string()]);
         let lua = gen_loader(Path::new("/merged"), &[s]);
-        // load_lazy("p", "/path/p", _rvpm_pf_p, _rvpm_fd_p, _rvpm_ap_p, nil, nil, _rvpm_dn_p) になる
-        let expected = "load_lazy(\"p\", \"/path/p\", _rvpm_pf_p, _rvpm_fd_p, _rvpm_ap_p, nil, nil, _rvpm_dn_p)";
+        let expected =
+            "load_lazy(\"p\", \"/path/p\", _rvpm_pf_p, _rvpm_fd_p, _rvpm_ap_p, nil, nil, _rvpm_dn_p, true)";
         assert!(
             lua.contains(expected),
-            "load_lazy call must pass denops var as 8th arg.\nexpected: {}\ngot:\n{}",
+            "load_lazy call must pass denops_wait as 9th arg.\nexpected: {}\ngot:\n{}",
             expected,
             lua
         );
+    }
+
+    #[test]
+    fn test_denops_wait_false_emits_false_ninth_arg() {
+        let mut s = make_lazy_plugin("skkeleton");
+        s.on_event = Some(vec!["VimEnter".to_string()]);
+        s.denops_wait = false;
+        s.denops_plugins = vec![DenopsPlugin {
+            name: "skkeleton".to_string(),
+            main_script: "/repos/skkeleton/denops/skkeleton/main.ts".to_string(),
+        }];
+        let lua = gen_loader(Path::new("/merged"), &[s]);
+        assert!(
+            lua.contains("load_lazy(\"skkeleton\",") && lua.contains(", false)"),
+            "denops_wait=false must emit false as 9th arg:\n{lua}"
+        );
+        let body = load_lazy_body(&lua);
+        assert!(
+            body.contains("denops#server#status"),
+            "helper must check server status when denops_wait is false"
+        );
+    }
+
+    fn load_lazy_body(lua: &str) -> &str {
+        let start = lua
+            .find("local function load_lazy")
+            .expect("load_lazy definition missing");
+        let end = lua[start..].find("\nend\n").expect("load_lazy end missing") + start;
+        &lua[start..end]
     }
 
     #[test]

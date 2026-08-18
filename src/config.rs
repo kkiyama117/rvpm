@@ -365,6 +365,12 @@ pub struct Plugin {
     pub on_path: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub on_source: Option<Vec<String>>,
+    /// Lazy denops プラグインを `denops#plugin#wait` するか。
+    /// `false` のとき wait しない。サーバ未起動なら `load` もしない
+    /// (`LOADING` 固定を避ける。`DenopsReady` の discover に任せる)。
+    /// Eager では未使用 (discover のみ)。
+    #[serde(default = "default_denops_wait")]
+    pub denops_wait: bool,
     pub depends: Option<Vec<String>>,
     pub build: Option<String>,
     /// Lua callable build step (#97). 例: blink.cmp v2 の native fuzzy 用
@@ -502,6 +508,10 @@ fn when_passes(rendered: &str) -> bool {
 }
 
 fn default_merge() -> bool {
+    true
+}
+
+fn default_denops_wait() -> bool {
     true
 }
 
@@ -1585,6 +1595,22 @@ merge = false
         assert_eq!(p.on_source, Some(vec!["plenary.nvim".to_string()]));
         assert_eq!(p.depends, Some(vec!["plenary".to_string()]));
         assert!(!p.merge);
+        assert!(p.denops_wait, "denops_wait 省略時は true");
+    }
+
+    #[test]
+    fn test_parse_denops_wait_false() {
+        let toml = r#"
+[options]
+
+[[plugins]]
+url = "vim-skk/skkeleton"
+on_event = "VimEnter"
+denops_wait = false
+"#;
+        let config = parse_config(toml).unwrap();
+        assert!(!config.plugins[0].denops_wait);
+        assert!(config.plugins[0].lazy);
     }
 
     #[test]

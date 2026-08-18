@@ -299,6 +299,7 @@ separate, hand-maintained list and is not affected by this command.
 | `build` | `string` | none | Shell command to run after clone / update. Vim-style `:Cmd` is invoked via `nvim --headless` with the plugin and its transitive depends on `runtimepath`. 5-minute timeout. Failures are reported in the sync summary but don't stop other plugins (resilience) |
 | `build_lua` | `string` | none | Lua snippet to run after clone / update, **after** the shell `build` if both are set. Invoked via `nvim --headless -u NONE -l <tmp.lua>` with the plugin and its transitive depends appended to `runtimepath`. `vim.fn.stdpath("data")` etc. resolve to the user's real data dir (no `--clean`), so plugins like `blink.cmp` that install native libs into `{stdpath('data')}/site/lib/` work as expected. Both `build_lua = "require('blink.cmp').build():wait(60000)"` (statement form) and `build_lua = "function() require('blink.cmp').build():wait(60000) end"` (lazy.nvim function form, auto-unwrapped) are accepted |
 | `dev` | `bool` | `false` | When `true`, `sync` and `update` skip this plugin entirely (no clone/fetch/reset). Use for local development |
+| `denops_wait` | `bool` | `true` | Lazy plugins with `denops/<name>/main.ts`: `true` calls `denops#plugin#load` then `denops#plugin#wait`. `false` skips wait, and skips `load` unless the denops server is already `running` (avoids a stuck `LOADING` state if the trigger fires before `DenopsReady`; discover then picks the plugin up). Eager plugins ignore this — they are registered by `denops#plugin#discover()` |
 
 </details>
 
